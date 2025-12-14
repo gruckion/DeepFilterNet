@@ -13,10 +13,25 @@ try:
     TA_RESAMPLE_SINC = "sinc_interp_hann"
     TA_RESAMPLE_KAISER = "sinc_interp_kaiser"
 except ImportError:
-    from torchaudio.backend.common import AudioMetaData
+    try:
+        from torchaudio.backend.common import AudioMetaData
 
-    TA_RESAMPLE_SINC = "sinc_interpolation"
-    TA_RESAMPLE_KAISER = "kaiser_window"
+        TA_RESAMPLE_SINC = "sinc_interpolation"
+        TA_RESAMPLE_KAISER = "kaiser_window"
+    except ImportError:
+        # torchaudio >= 2.9 no longer has AudioMetaData, create a simple dataclass
+        from dataclasses import dataclass
+
+        @dataclass
+        class AudioMetaData:
+            sample_rate: int
+            num_frames: int = 0
+            num_channels: int = 1
+            bits_per_sample: int = 16
+            encoding: str = "PCM_S"
+
+        TA_RESAMPLE_SINC = "sinc_interp_hann"
+        TA_RESAMPLE_KAISER = "sinc_interp_kaiser"
 
 from df.logger import warn_once
 from df.utils import download_file, get_cache_dir, get_git_root
@@ -37,16 +52,29 @@ def load_audio(
         audio (Tensor): Audio tensor of shape [C, T], if channels_first=True (default).
         info (AudioMetaData): Meta data of the original audio file. Contains the original sr.
     """
-    ikwargs = {}
-    if "format" in kwargs:
-        ikwargs["format"] = kwargs["format"]
     rkwargs = {}
     if "method" in kwargs:
         rkwargs["method"] = kwargs.pop("method")
-    info: AudioMetaData = ta.info(file, **ikwargs)
-    if "num_frames" in kwargs and sr is not None:
-        kwargs["num_frames"] *= info.sample_rate // sr
-    audio, orig_sr = ta.load(file, **kwargs)
+
+    # torchaudio >= 2.9 removed ta.info(), load directly and construct metadata
+    if hasattr(ta, "info"):
+        ikwargs = {}
+        if "format" in kwargs:
+            ikwargs["format"] = kwargs["format"]
+        info: AudioMetaData = ta.info(file, **ikwargs)
+        if "num_frames" in kwargs and sr is not None:
+            kwargs["num_frames"] *= info.sample_rate // sr
+        audio, orig_sr = ta.load(file, **kwargs)
+    else:
+        # New torchaudio API - load returns (waveform, sample_rate)
+        audio, orig_sr = ta.load(file, **kwargs)
+        # Construct AudioMetaData manually
+        info = AudioMetaData(
+            sample_rate=orig_sr,
+            num_frames=audio.shape[-1],
+            num_channels=audio.shape[0],
+        )
+
     if sr is not None and orig_sr != sr:
         if verbose:
             warn_once(

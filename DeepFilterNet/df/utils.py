@@ -18,15 +18,68 @@ from df.model import ModelParams
 
 
 def get_device():
+    """
+    Automatically detect and return the best available device.
+    Priority: User config > MPS (Apple Silicon) > CUDA > CPU
+    """
     s = config("DEVICE", default="", section="train")
     if s == "":
-        if torch.cuda.is_available():
+        # Try MPS first (Apple Silicon)
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            if torch.backends.mps.is_built():
+                DEVICE = torch.device("mps")
+            else:
+                logger.warning("MPS is available but not built, falling back to CPU")
+                DEVICE = torch.device("cpu")
+        # Try CUDA second
+        elif torch.cuda.is_available():
             DEVICE = torch.device("cuda:0")
+        # Fall back to CPU
         else:
             DEVICE = torch.device("cpu")
     else:
         DEVICE = torch.device(s)
     return DEVICE
+
+
+def is_mps_available() -> bool:
+    """Check if MPS (Apple Silicon) is available and built."""
+    return (
+        hasattr(torch.backends, "mps")
+        and torch.backends.mps.is_available()
+        and torch.backends.mps.is_built()
+    )
+
+
+def empty_cache():
+    """Clear GPU cache for the current device."""
+    device = get_device()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    elif device.type == "mps":
+        if hasattr(torch.mps, "empty_cache"):
+            torch.mps.empty_cache()
+
+
+def synchronize():
+    """Synchronize device operations."""
+    device = get_device()
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    elif device.type == "mps":
+        if hasattr(torch.mps, "synchronize"):
+            torch.mps.synchronize()
+
+
+def get_device_name() -> str:
+    """Get human-readable device name."""
+    device = get_device()
+    if device.type == "cuda":
+        return f"CUDA ({torch.cuda.get_device_name(device)})"
+    elif device.type == "mps":
+        return "Apple Silicon (MPS)"
+    else:
+        return "CPU"
 
 
 def as_complex(x: Tensor):
@@ -128,11 +181,27 @@ def _calculate_norm_alpha(sr: int, hop_size: int, tau: float):
 
 
 def check_manual_seed(seed: Optional[int] = None):
-    """If manual seed is not specified, choose a random one and communicate it to the user."""
+    """Sets the random seed for reproducibility across all backends."""
     seed = seed or random.randint(1, 10000)
-    np.random.seed(seed)
     random.seed(seed)
+    np.random.seed(seed)
     torch.manual_seed(seed)
+
+    # CUDA-specific seeding
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+
+    # MPS-specific seeding (Apple Silicon)
+    if hasattr(torch, "mps") and hasattr(torch.mps, "manual_seed"):
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            torch.mps.manual_seed(seed)
+
+    # Ensure deterministic behavior for cuDNN (if used)
+    if hasattr(torch.backends, "cudnn"):
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
     return seed
 
 
